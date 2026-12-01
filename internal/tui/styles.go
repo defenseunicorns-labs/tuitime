@@ -81,6 +81,10 @@ var (
 				Foreground(lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#071013"}).
 				Background(accent)
 
+	tableRangeCellStyle = tableCellStyle.
+				Bold(true).
+				Background(lipgloss.AdaptiveColor{Light: "#CFE8FF", Dark: "#184769"})
+
 	tableSelectedLabelStyle = lipgloss.NewStyle().
 				Bold(true).
 				Padding(0, 1).

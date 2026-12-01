@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -30,6 +31,8 @@ const (
 	screenTaskLoading
 	screenForm
 	screenReview
+	screenBatchFill
+	screenBatchFillReview
 	screenSaving
 	screenDeleteReview
 	screenTimesheetLoading
@@ -237,6 +240,9 @@ type Model struct {
 	pendingDayCursor             *int
 	cursor                       int
 	dayCursor                    int
+	selectionAnchor              *cellPosition
+	pendingFill                  []draft
+	fillHours                    float64
 	status                       string
 	refreshing                   bool
 	quicktimeFailure             bool
@@ -344,6 +350,7 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.weekStart = msg.week
 		m.cursor = 0
 		m.dayCursor = dayIndexInWeek(m.now(), msg.week)
+		m.selectionAnchor = nil
 		m.screen = screenDashboard
 		m.refreshing = false
 		m.pendingWeek = time.Time{}
@@ -372,6 +379,7 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.dayCursor = *m.pendingDayCursor
 		}
 		m.cursor = min(m.cursor, max(0, len(m.timesheetRows())-1))
+		m.selectionAnchor = nil
 		m.screen = screenDashboard
 		m.refreshing = false
 		m.pendingWeek = time.Time{}
@@ -382,7 +390,6 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.screen = screenTimesheetPrompt
 		}
 		m.promptForTimesheetReview = false
-		m.lastError = nil
 		return m, nil
 	case tasksMsg:
 		resolved := resolveTasks(msg.tasks, m.tasks)
@@ -454,12 +461,26 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmd := m.startWeekRefresh(m.weekStart, "Refreshing your week")
 		return m, cmd
+	case batchFillDoneMsg:
+		m.pendingFill = nil
+		m.status = ""
+		cmd := m.startWeekRefresh(m.weekStart, "Refreshing your week")
+		if msg.err != nil {
+			m.lastError = fmt.Errorf("filled %d of %d cells: %w", msg.saved, msg.total, msg.err)
+		} else {
+			m.status = fmt.Sprintf("Filled %d cells.", msg.saved)
+		}
+		return m, cmd
 	case operationErrorMsg:
+		previousError := m.lastError
 		m.lastError = msg.err
 		switch msg.op {
 		case "initial load":
 			m.screen = screenError
 		case "load week":
+			if previousError != nil {
+				m.lastError = errors.Join(previousError, fmt.Errorf("could not refresh your week: %w", msg.err))
+			}
 			m.screen = screenDashboard
 			m.refreshing = false
 			m.pendingWeek = time.Time{}
@@ -494,6 +515,10 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateForm(message, key)
 	case screenReview:
 		return m.updateReview(key)
+	case screenBatchFill:
+		return m.updateBatchFill(key)
+	case screenBatchFillReview:
+		return m.updateBatchFillReview(key)
 	case screenDeleteReview:
 		return m.updateDeleteReview(key)
 	case screenTimesheetReview:
@@ -515,58 +540,41 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) updateComponent(message tea.Msg) (tea.Model, tea.Cmd) {
-	if m.screen == screenPicker {
-		var cmd tea.Cmd
+	var cmd tea.Cmd
+	switch m.screen {
+	case screenPicker:
 		m.picker, cmd = m.picker.Update(message)
-		return m, cmd
+	case screenBatchFill:
+		m.hoursInput, cmd = m.hoursInput.Update(message)
 	}
-	return m, nil
+	return m, cmd
 }
 
 func (m Model) updateDashboard(key tea.KeyMsg) (tea.Model, tea.Cmd) {
-	rows := m.timesheetRows()
-	if m.refreshing {
-		switch key.String() {
-		case "q":
-			return m, tea.Quit
-		case "up", "k", "down", "j", "left", "h", "right", "l":
-			// Selection remains responsive while fresh data loads.
-		default:
-			return m, nil
-		}
-	}
-	switch key.String() {
-	case "q":
+	pressed := key.String()
+	if pressed == "q" {
 		return m, tea.Quit
-	case "up", "k":
-		m.clearQuicktimeFailure()
-		if m.cursor > 0 {
-			m.cursor--
+	}
+	rows := m.timesheetRows()
+	if m.moveDashboard(pressed, len(rows)) || m.refreshing {
+		return m, nil
+	}
+	_, hasRange := m.selectionRange()
+	switch pressed {
+	case "esc":
+		if m.selectionAnchor != nil {
+			m.selectionAnchor = nil
+			m.lastError = nil
 		}
-	case "down", "j":
 		m.clearQuicktimeFailure()
-		if m.cursor < len(rows)-1 {
-			m.cursor++
-		}
-	case "left", "h":
-		m.clearQuicktimeFailure()
-		if m.dayCursor > 0 {
-			m.dayCursor--
-			m.pendingDayCursor = nil
-		}
-	case "right", "l":
-		m.clearQuicktimeFailure()
-		if m.dayCursor < 6 {
-			m.dayCursor++
-			m.pendingDayCursor = nil
-		}
-	case "[", "pgup", "shift+left":
+	case "[", "pgup":
 		m.clearQuicktimeFailure()
 		return m.changeWeek(-7)
-	case "]", "pgdown", "shift+right":
+	case "]", "pgdown":
 		m.clearQuicktimeFailure()
 		return m.changeWeek(7)
 	case "t":
+		m.selectionAnchor = nil
 		m.clearQuicktimeFailure()
 		start := startOfWeek(m.now())
 		if sameDay(start, m.weekStart) {
@@ -582,6 +590,7 @@ func (m Model) updateDashboard(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		cmd := m.startWeekRefresh(m.weekStart, "Refreshing your week")
 		return m, cmd
 	case "s":
+		m.selectionAnchor = nil
 		m.clearQuicktimeFailure()
 		return m.beginTimesheetSubmission(m.selectedDate())
 	case ".":
@@ -590,8 +599,12 @@ func (m Model) updateDashboard(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.lastError = nil
 		return m, nil
 	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
-		return m.beginQuicktime(rows, key.String())
+		if hasRange {
+			return m.beginBatchFill(rows, pressed)
+		}
+		return m.beginQuicktime(rows, pressed)
 	case "n":
+		m.selectionAnchor = nil
 		m.clearQuicktimeFailure()
 		date := m.selectedDate()
 		m.status = ""
@@ -602,6 +615,9 @@ func (m Model) updateDashboard(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.loadingText = "Finding recently used projects"
 		return m, m.withSpinner(loadRecentProjectsCmd(m.api, date))
 	case "e", "enter":
+		if hasRange {
+			return m.beginBatchFill(rows, "")
+		}
 		m.clearQuicktimeFailure()
 		if m.cursor >= 0 && m.cursor < len(rows) && rows[m.cursor].locked {
 			m.status = "Company Holiday entries are locked by ClickTime."
@@ -626,6 +642,10 @@ func (m Model) updateDashboard(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "d":
 		m.clearQuicktimeFailure()
+		if hasRange {
+			m.lastError = fmt.Errorf("press esc to clear the range before deleting a single cell")
+			return m, nil
+		}
 		entries := m.selectedEntries()
 		if len(entries) == 0 {
 			m.status = "There are no entries in that cell to delete."
@@ -709,6 +729,7 @@ func (m Model) changeWeek(days int) (tea.Model, tea.Cmd) {
 
 func (m *Model) startWeekRefresh(week time.Time, loadingText string) tea.Cmd {
 	m.screen = screenDashboard
+	m.selectionAnchor = nil
 	m.refreshing = true
 	m.pendingWeek = week
 	m.pendingDayCursor = nil
@@ -1251,6 +1272,8 @@ func (m Model) View() string {
 		return m.formView()
 	case screenReview:
 		return m.reviewView()
+	case screenBatchFill, screenBatchFillReview:
+		return m.batchFillView()
 	case screenDeleteReview:
 		return m.deleteReviewView()
 	case screenTimesheetReview:
@@ -1309,6 +1332,7 @@ func (m Model) dashboardView() string {
 	totals = append(totals, formatTableHours(m.weekTotal()))
 	data = append(data, totals)
 	totalRow := len(data) - 1
+	selection, hasRange := m.selectionRange()
 
 	timesheet := table.New().
 		Border(lipgloss.NormalBorder()).
@@ -1331,6 +1355,8 @@ func (m Model) dashboardView() string {
 				style = tableTotalStyle
 			case row == m.cursor && col == m.dayCursor+2:
 				style = tableSelectedCellStyle
+			case hasRange && selection.contains(row, col-2):
+				style = tableRangeCellStyle
 			case row == m.cursor && col < 2:
 				style = tableSelectedLabelStyle
 			}
@@ -1368,7 +1394,12 @@ func (m Model) dashboardView() string {
 	body.WriteString("\n\n")
 	body.WriteString(timesheet.Render())
 	body.WriteString("\n\n")
-	body.WriteString(m.selectedCellDetail(rows))
+	if hasRange {
+		body.WriteString(activeLabelStyle.Render(fmt.Sprintf("%d cells selected", selection.count())))
+		body.WriteString(mutedStyle.Render("  e/enter fill · 1–9 review whole hours · esc clear"))
+	} else {
+		body.WriteString(m.selectedCellDetail(rows))
+	}
 	if m.status != "" {
 		body.WriteString("\n\n" + successStyle.Render(m.status))
 	}
@@ -1377,6 +1408,7 @@ func (m Model) dashboardView() string {
 	}
 	body.WriteString("\n\n")
 	body.WriteString(helpStyle.Render("hl/←→ day  jk/↑↓ row  1-9 quicktime  [] week  n new  e edit  d delete  s submit  t today  r refresh  q quit"))
+	body.WriteString("\n" + helpStyle.Render("shift+arrows/hjkl select range"))
 	body.WriteString("\n\n")
 	body.WriteString(mutedStyle.Render("* today | + timesheet end | ※ today and timesheet end"))
 	return m.appFrame(body.String())
@@ -1696,10 +1728,16 @@ func (m Model) timesheetRows() []timesheetRow {
 		if rows[i].kind != rows[j].kind {
 			return rows[i].kind < rows[j].kind
 		}
-		if rows[i].project == rows[j].project {
+		if rows[i].project != rows[j].project {
+			return rows[i].project < rows[j].project
+		}
+		if rows[i].task != rows[j].task {
 			return rows[i].task < rows[j].task
 		}
-		return rows[i].project < rows[j].project
+		if rows[i].jobID != rows[j].jobID {
+			return rows[i].jobID < rows[j].jobID
+		}
+		return rows[i].taskID < rows[j].taskID
 	})
 	return rows
 }
@@ -2508,34 +2546,37 @@ func saveEntryCmd(api *clicktime.Client, value draft) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
-		var err error
-		if value.kind == timeOffEntry {
-			if value.entryID == "" {
-				_, err = api.CreateTimeOff(ctx, clicktime.TimeOffInput{
-					Date: value.date, Hours: value.hours,
-					TimeOffTypeID: value.timeOffTypeID, Notes: value.comment,
-				})
-			} else {
-				_, err = api.UpdateTimeOff(ctx, value.entryID, clicktime.TimeOffUpdateInput{
-					Hours: value.hours, TimeOffTypeID: value.timeOffTypeID, Notes: value.comment,
-				})
-			}
-		} else {
-			input := clicktime.TimeEntryInput{
-				Date: value.date, Hours: value.hours, JobID: value.jobID,
-				TaskID: value.taskID, Comment: value.comment,
-			}
-			if value.entryID == "" {
-				_, err = api.CreateTimeEntry(ctx, input)
-			} else {
-				_, err = api.UpdateTimeEntry(ctx, value.entryID, input)
-			}
-		}
-		if err != nil {
+		if err := saveEntry(ctx, api, value); err != nil {
 			return operationErrorMsg{op: "save time entry", err: err}
 		}
 		return savedMsg{}
 	}
+}
+
+func saveEntry(ctx context.Context, api *clicktime.Client, value draft) error {
+	if value.kind == timeOffEntry {
+		if value.entryID == "" {
+			_, err := api.CreateTimeOff(ctx, clicktime.TimeOffInput{
+				Date: value.date, Hours: value.hours,
+				TimeOffTypeID: value.timeOffTypeID, Notes: value.comment,
+			})
+			return err
+		}
+		_, err := api.UpdateTimeOff(ctx, value.entryID, clicktime.TimeOffUpdateInput{
+			Hours: value.hours, TimeOffTypeID: value.timeOffTypeID, Notes: value.comment,
+		})
+		return err
+	}
+	input := clicktime.TimeEntryInput{
+		Date: value.date, Hours: value.hours, JobID: value.jobID,
+		TaskID: value.taskID, Comment: value.comment,
+	}
+	if value.entryID == "" {
+		_, err := api.CreateTimeEntry(ctx, input)
+		return err
+	}
+	_, err := api.UpdateTimeEntry(ctx, value.entryID, input)
+	return err
 }
 
 func deleteEntriesCmd(api *clicktime.Client, entries []trackedEntry) tea.Cmd {
@@ -2567,14 +2608,22 @@ func validateForm(dateValue, hoursValue string) (string, float64, error) {
 	if err != nil {
 		return "", 0, fmt.Errorf("date must use YYYY-MM-DD")
 	}
-	hours, err := strconv.ParseFloat(strings.TrimSpace(hoursValue), 64)
+	hours, err := parseHours(hoursValue)
 	if err != nil {
-		return "", 0, fmt.Errorf("hours must be a number")
-	}
-	if math.IsNaN(hours) || math.IsInf(hours, 0) || hours < 0 || hours > 24 {
-		return "", 0, fmt.Errorf("hours must be between 0 and 24")
+		return "", 0, err
 	}
 	return date.Format(time.DateOnly), hours, nil
+}
+
+func parseHours(value string) (float64, error) {
+	hours, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil {
+		return 0, fmt.Errorf("hours must be a number")
+	}
+	if math.IsNaN(hours) || math.IsInf(hours, 0) || hours < 0 || hours > 24 {
+		return 0, fmt.Errorf("hours must be between 0 and 24")
+	}
+	return hours, nil
 }
 
 func startOfWeek(value time.Time) time.Time {
