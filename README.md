@@ -88,10 +88,15 @@ Running without `CLICKTIME_TOKEN` exits with an error before the TUI starts.
 
 ## Development
 
+Install [mise](https://mise.jdx.dev/getting-started.html) and a C compiler (required by Go's race detector), then run:
+
 ```sh
-go test ./...
-go vet ./...
+mise trust
+mise install
+mise exec -- hk install --mise
 ```
+
+The pre-commit hook runs the same formatting, vet, race-enabled tests, and workflow lint checks as CI. To run them manually, use `mise exec -- hk check --all`.
 
 The API client is in [`internal/clicktime`](internal/clicktime), and the Bubble Tea application is in [`internal/tui`](internal/tui).
 
