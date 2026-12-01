@@ -15,7 +15,8 @@
 - Enter the date, hours, and notes
 - Review an entry before it is sent to ClickTime
 - Add 1–9 whole hours as **quicktime** on an existing time-entry row, replacing a single existing entry when present
-- After saving time on the final weekday of a pay period, optionally jump to timesheet review when the day totals at least 8 hours or every editable row has an entry for that day, including zero hours
+- Fill a range of cells with the same hours in one operation
+- After saving a single entry on the final weekday of a pay period, optionally jump to timesheet review when the day totals at least 8 hours or every editable row has an entry for that day, including zero hours
 - Edit an existing entry and confirm the update
 - Submit the ClickTime timesheet containing the selected day for approval
 - Filter client, project, and task pickers
@@ -55,10 +56,11 @@ Running without `CLICKTIME_TOKEN` exits with an error before the TUI starts.
 | --- | --- |
 | `kj↑↓` | Select a project/task row |
 | `hl←→` | Select a day |
-| `[]` | Previous or next week |
+| `Shift` + arrows or `hjkl` | Extend or shrink a rectangular cell selection; move without Shift or press `esc` to clear it |
+| `[]` or `PgUp` / `PgDn` | Previous or next week |
 | `n` | Add an entry in the selected day; recent projects are suggested first |
-| `e` `enter` | Edit the selected cell; quick-add time if it is empty |
-| `1`–`9` | Add that many whole hours as quicktime on the selected row |
+| `e` `enter` | Edit or add time in one cell, or enter hours once for a selected range |
+| `1`–`9` | Add whole hours as quicktime in one cell, or review a range fill with that value |
 | `d` | Review and delete all entries in the selected cell |
 | `s` | Review and submit the timesheet containing the selected day |
 | `t` | Current week |
@@ -71,6 +73,7 @@ Running without `CLICKTIME_TOKEN` exits with an error before the TUI starts.
 - Pressing `e` on an empty project/task cell opens a new entry for that date and row.
 - Rows carried from the prior week have no hours until you add an entry. They do not affect current-week totals or timesheet submission.
 - Quicktime creates an entry without notes in an empty cell, or replaces the hours of a single existing entry while preserving its note. Cells with multiple entries must be edited normally. Press `.` for a reminder that fractional hours must be added by editing the cell.
+- To fill Monday through Friday, start on Monday and press `Shift+→` four times. Press `enter`, enter the hours per day, then review and confirm. Batch fill preserves existing notes and refuses ranges containing locked holidays or cells with multiple entries. If a save fails, earlier saves remain and the week refreshes.
 - In a picker, `/` starts filtering, `enter` selects, `esc` goes back one page, and `q` cancels the entry flow.
 - The selected date is read-only in the entry form.
 - Hours can be 0 through 24. ClickTime must allow [zero-hour entries](https://www.clicktime.com/assets/Help_WeekView.pdf) for your company to save them. A saved zero-hour entry displays as `0.00` and counts as a filled cell; an empty cell displays as `·`.
