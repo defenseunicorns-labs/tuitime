@@ -25,7 +25,6 @@ ClickTime calls projects **Jobs** in its API; tuitime uses the friendlier “Pro
 
 ## Requirements
 
-- Go 1.24 or newer
 - A ClickTime account with REST API v2 access
 - A ClickTime authentication token
 - A terminal at least 100 columns wide for the weekly table
@@ -34,17 +33,14 @@ Get your token in ClickTime under **My Preferences → Authentication Token**. T
 
 ## Run
 
+Download and extract the archive for your OS and CPU from [GitHub Releases](https://github.com/defenseunicorns-labs/tuitime/releases) (macOS or Linux, `arm64` or `amd64`). Then run:
+
 ```sh
 export CLICKTIME_TOKEN='your-clicktime-api-token'
-go run ./cmd/tuitime
-```
-
-Or build a binary:
-
-```sh
-go build -o tuitime ./cmd/tuitime
 ./tuitime
 ```
+
+To run from source instead, install Go 1.24 or newer and run `go run ./cmd/tuitime`.
 
 Running without `CLICKTIME_TOKEN` exits with an error before the TUI starts.
 
@@ -98,3 +94,16 @@ go vet ./...
 ```
 
 The API client is in [`internal/clicktime`](internal/clicktime), and the Bubble Tea application is in [`internal/tui`](internal/tui).
+
+## Release
+
+After merging to `main`, push a new `vMAJOR.MINOR.PATCH` tag from the commit you want to release:
+
+```sh
+git switch main
+git pull --ff-only
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+GitHub Actions runs the tests and publishes the binaries and a SHA-256 checksum file to GitHub Releases.

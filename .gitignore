@@ -1,6 +1,7 @@
 # Build output
 /tuitime
 /bin/
+/dist/
 
 # Local environment files
 .env
